@@ -159,6 +159,80 @@ class ProcessTest extends BaseTest
         $this->assertNull($process->getPipe(Process::STDOUT));
     }
 
+    public function testCloseDeliversOutputNotReadYet(): void
+    {
+        $received = [];
+        $exitCode = null;
+        $process = new Process(
+            ['php', '-r', 'echo "out"; fwrite(STDERR, "err"); fwrite(fopen("php://fd/3", "w"), "fd3"); exit(2);'],
+            [
+                Process::STDOUT => ['pipe', 'w'],
+                Process::STDERR => ['pipe', 'w'],
+                3 => ['pipe', 'w'],
+            ]
+        );
+        $process->onStdout = static function (Process $p, string $data) use (&$received) {
+            $received[] = "stdout:$data";
+        };
+        $process->onStderr = static function (Process $p, string $data) use (&$received) {
+            $received[] = "stderr:$data";
+        };
+        $process->onData = static function (Process $p, string $data, int $pipeNum) use (&$received) {
+            $received[] = "$pipeNum:$data";
+        };
+        $process->onExit = static function (Process $p, int $code) use (&$received, &$exitCode) {
+            $received[] = 'exit';
+            $exitCode = $code;
+        };
+        $process->start();
+        $this->waitForExitWithoutTicking($process);
+
+        // what the loop's reaper does when it sees the child gone
+        $process->close();
+
+        $this->assertSame(['stdout:out', 'stderr:err', '3:fd3', 'exit'], $received);
+        $this->assertSame(2, $exitCode);
+    }
+
+    public function testCloseDoesNotWaitForPipeHeldOpenByGrandchild(): void
+    {
+        $output = '';
+        // the backgrounded sleep inherits stdout and keeps it open after sh exits
+        $process = new Process(['sh', '-c', 'sleep 3 & echo hi']);
+        $process->onStdout = static function (Process $p, string $data) use (&$output) {
+            $output .= $data;
+        };
+        $process->start();
+        $this->waitForExitWithoutTicking($process);
+
+        $start = microtime(true);
+        $process->close();
+
+        $this->assertLessThan(1, microtime(true) - $start);
+        $this->assertSame("hi\n", $output);
+    }
+
+    public function testPipeClosedByCallbackDuringCloseDoesNotCloseProcessTwice(): void
+    {
+        $exits = 0;
+        $process = new Process(['php', '-r', 'echo "hi";'], [
+            Process::STDIN => ['pipe', 'r'],
+            Process::STDOUT => ['pipe', 'w'],
+        ]);
+        $process->onStdout = static function (Process $p) {
+            $p->closePipe(Process::STDIN);
+        };
+        $process->onExit = static function () use (&$exits) {
+            $exits++;
+        };
+        $process->start();
+        $this->waitForExitWithoutTicking($process);
+
+        $process->close();
+
+        $this->assertSame(1, $exits);
+    }
+
     public function testClosedProcessIsFreedWithoutCycleCollector(): void
     {
         $gcEnabled = gc_enabled();
@@ -236,6 +310,16 @@ class ProcessTest extends BaseTest
         $this->assertFalse($ended);
         $this->assertNull($process->getPipe(Process::STDIN));
         $this->assertTrue($log->hasWarningThatContains('Pipe write error'));
+    }
+
+    /** Leaves the child's output unread in its pipes. */
+    private function waitForExitWithoutTicking(Process $process): void
+    {
+        $deadline = microtime(true) + 5;
+        while ($process->isRunning() && microtime(true) < $deadline) {
+            usleep(10000);
+        }
+        $this->assertFalse($process->isRunning());
     }
 
     private function runWithStdin(string $data): string

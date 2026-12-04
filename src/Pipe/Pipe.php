@@ -55,6 +55,38 @@ class Pipe extends Stream
     }
 
     /**
+     * Read remaining data
+     *
+     * @param int $limit
+     * @return void
+     */
+    public function drain(int $limit = 0): void
+    {
+        if ($this->mode !== self::MODE_WRITE) {
+            return;
+        }
+
+        $total = 0;
+        while (is_resource($this->getResource())) {
+            try {
+                $data = $this->read(($limit > 0) ? ($limit - $total) : null);
+            } catch (ProcessException $e) {
+                Monocycle::getLogger()->warning('Pipe read error: ' . $e->getMessage(), $this->loggerContext);
+
+                break;
+            }
+            if ($data === '') {
+                break;
+            }
+            $total += strlen($data);
+            $this->onData($data);
+            if ($limit > 0 && $total >= $limit) {
+                break;
+            }
+        }
+    }
+
+    /**
      * @param string $data
      * @return void
      * @throws StreamException

@@ -264,8 +264,16 @@ class Process
             throw new ProcessException('Process handler is not resource');
         }
 
+        // first, so a pipe closed from a callback below can't close the process again
         foreach ($this->pipes as $pipe) {
             $pipe->onClose = null;
+        }
+        // the loop reaps an exited child as soon as it sees it, maybe before its
+        // last output was read: deliver it rather than drop it with the pipes
+        foreach ($this->pipes as $pipe) {
+            $pipe->drain();
+        }
+        foreach ($this->pipes as $pipe) {
             $pipe->close(false);
         }
         // the pipes' callbacks are bound to this process: keeping the closed
