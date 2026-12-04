@@ -268,6 +268,9 @@ class Process
             $pipe->onClose = null;
             $pipe->close(false);
         }
+        // the pipes' callbacks are bound to this process: keeping the closed
+        // pipes would leave a reference cycle that only the cycle collector frees
+        $this->pipes = [];
 
         $res = proc_close($this->process);
         $exitCode = $this->exitCode ?? $res;

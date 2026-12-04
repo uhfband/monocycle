@@ -159,6 +159,48 @@ class ProcessTest extends BaseTest
         $this->assertNull($process->getPipe(Process::STDOUT));
     }
 
+    public function testClosedProcessIsFreedWithoutCycleCollector(): void
+    {
+        $gcEnabled = gc_enabled();
+        gc_disable();
+        try {
+            $exited = false;
+            $process = new Process(['php', '-r', 'exit(0);'], [
+                Process::STDOUT => ['pipe', 'w'],
+                Process::STDERR => ['pipe', 'w'],
+            ]);
+            $process->onExit = static function () use (&$exited) {
+                $exited = true;
+            };
+            $process->start();
+            // wait without ticking: the first EOF read then closes the process
+            // while the other pipe is still open
+            $deadline = microtime(true) + 5;
+            while ($process->isRunning() && microtime(true) < $deadline) {
+                usleep(10000);
+            }
+            $this->assertFalse($process->isRunning());
+            $references = [
+                WeakReference::create($process),
+                WeakReference::create($process->getPipe(Process::STDOUT)),
+                WeakReference::create($process->getPipe(Process::STDERR)),
+            ];
+            unset($process);
+
+            $this->pumpUntil(static function () use (&$exited) {
+                return $exited;
+            });
+
+            foreach ($references as $reference) {
+                $this->assertNull($reference->get());
+            }
+        } finally {
+            if ($gcEnabled) {
+                gc_enable();
+            }
+        }
+    }
+
     public function testPipesAreTrackedOnceForStats(): void
     {
         $this->resetMonocycle('objects');
