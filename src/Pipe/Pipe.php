@@ -57,19 +57,20 @@ class Pipe extends Stream
     /**
      * Read remaining data
      *
-     * @param int $limit
+     * @param int|null $limit
      * @return void
      */
-    public function drain(int $limit = 0): void
+    public function drain(?int $limit = null): void
     {
         if ($this->mode !== self::MODE_WRITE) {
             return;
         }
 
+        $limit = $limit ?? $this->readChunkLength;
         $total = 0;
         while (is_resource($this->getResource())) {
             try {
-                $data = $this->read(($limit > 0) ? ($limit - $total) : null);
+                $data = $this->read($limit - $total);
             } catch (ProcessException $e) {
                 Monocycle::getLogger()->warning('Pipe read error: ' . $e->getMessage(), $this->loggerContext);
 
@@ -80,7 +81,7 @@ class Pipe extends Stream
             }
             $total += strlen($data);
             $this->onData($data);
-            if ($limit > 0 && $total >= $limit) {
+            if ($total >= $limit) {
                 break;
             }
         }
