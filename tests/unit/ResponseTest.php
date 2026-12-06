@@ -13,7 +13,7 @@ class ResponseTest extends BaseTest
         $this->assertSame('1.1', $response->getHttpVersion());
         $this->assertSame(404, $response->getStatusCode());
         $this->assertSame('Not Found', $response->getStatusMessage());
-        $this->assertSame(['Content-Length' => 4, 'Content-Type' => 'text/plain'], $response->getHeaders());
+        $this->assertSame(['Content-Type' => 'text/plain', 'Content-Length' => 4], $response->getHeaders());
     }
 
     public function testDefaults(): void
@@ -22,7 +22,7 @@ class ResponseTest extends BaseTest
 
         $this->assertSame(200, $response->getStatusCode());
         $this->assertSame('OK', $response->getStatusMessage());
-        $this->assertSame(['Content-Length' => 0], $response->getHeaders());
+        $this->assertSame([], $response->getHeaders());
     }
 
     public function testGetHeaderIgnoresCase(): void

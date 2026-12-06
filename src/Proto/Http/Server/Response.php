@@ -28,7 +28,6 @@ class Response
         $this->statusCode = $code;
         $this->statusMessage = $message;
         $this->sendHeader = true;
-        $this->setContent('');
     }
 
     public function setContent($content) 

@@ -2,6 +2,7 @@
 
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Request;
+use Uhf\Monocycle\Proto\Http\Server\Response;
 use Uhf\Monocycle\Proto\Http\Server\Router;
 
 class RouterTest extends TestCase
@@ -102,5 +103,70 @@ class RouterTest extends TestCase
         $router = $this->createRouter(['=/api']);
 
         $this->assertStringStartsWith('1234567890', $this->body($router, '/test.txt'));
+    }
+
+    private function fileResponse(array $headers = [], string $method = 'GET'): Response
+    {
+        $request = Request::create('/test.txt', $method);
+        foreach ($headers as $name => $value) {
+            $request->headers->set($name, $value);
+        }
+
+        return (new Router(__DIR__ . '/fixtures/public'))->route($request, function () {});
+    }
+
+    public function testFileHasValidators(): void
+    {
+        $file = __DIR__ . '/fixtures/public/test.txt';
+        $response = $this->fileResponse();
+
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame(sprintf('"%x-%x"', filemtime($file), filesize($file)), $response->getHeader('ETag'));
+        $this->assertSame(gmdate('D, d M Y H:i:s', filemtime($file)) . ' GMT', $response->getHeader('Last-Modified'));
+    }
+
+    public function testIfNoneMatchReturnsNotModified(): void
+    {
+        $etag = $this->fileResponse()->getHeader('ETag');
+
+        foreach ([$etag, "W/$etag", "\"other\", $etag", '*'] as $ifNoneMatch) {
+            $response = $this->fileResponse(['If-None-Match' => $ifNoneMatch]);
+            $this->assertSame(304, $response->getStatusCode(), $ifNoneMatch);
+            $this->assertSame($etag, $response->getHeader('ETag'));
+            $this->assertNull($response->getHeader('Content-Length'));
+            $this->assertStringEndsWith("\r\n\r\n", $response->getContent());
+        }
+    }
+
+    public function testIfNoneMatchMismatchWinsOverIfModifiedSince(): void
+    {
+        $response = $this->fileResponse([
+            'If-None-Match' => '"other"',
+            'If-Modified-Since' => gmdate('D, d M Y H:i:s') . ' GMT',
+        ]);
+
+        $this->assertSame(200, $response->getStatusCode());
+    }
+
+    public function testIfModifiedSince(): void
+    {
+        $mtime = filemtime(__DIR__ . '/fixtures/public/test.txt');
+
+        $notModified = $this->fileResponse(['If-Modified-Since' => gmdate('D, d M Y H:i:s', $mtime) . ' GMT']);
+        $this->assertSame(304, $notModified->getStatusCode());
+
+        $modified = $this->fileResponse(['If-Modified-Since' => gmdate('D, d M Y H:i:s', $mtime - 1) . ' GMT']);
+        $this->assertSame(200, $modified->getStatusCode());
+
+        $invalid = $this->fileResponse(['If-Modified-Since' => 'not a date']);
+        $this->assertSame(200, $invalid->getStatusCode());
+    }
+
+    public function testConditionalOnlyForGetAndHead(): void
+    {
+        $etag = $this->fileResponse()->getHeader('ETag');
+
+        $this->assertSame(304, $this->fileResponse(['If-None-Match' => $etag], 'HEAD')->getStatusCode());
+        $this->assertSame(200, $this->fileResponse(['If-None-Match' => $etag], 'POST')->getStatusCode());
     }
 }

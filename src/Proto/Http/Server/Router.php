@@ -166,6 +166,19 @@ class Router
             return null;
         }
 
+        $mtime = filemtime($file);
+        $etag = self::etag($mtime, filesize($file));
+        $lastModified = gmdate('D, d M Y H:i:s', $mtime) . ' GMT';
+
+        if (($method === 'GET' || $method === 'HEAD') && self::isNotModified($request, $etag, $mtime)) {
+            $response = new Response(304, 'Not Modified');
+            $response->setHeader('ETag', $etag);
+            $response->setHeader('Last-Modified', $lastModified);
+            $response->setHeader('Date', gmdate('D, d M Y H:i:s') . ' GMT');
+
+            return $response;
+        }
+
         if (
             !empty($range = $request->headers->get('Range'))
             && preg_match('/bytes=(\d+)-(\d*)$/', $range, $m)
@@ -189,8 +202,9 @@ class Router
 
         //$response->setContent(file_get_contents($file));
         $response->setHeader('Accept-Ranges', 'bytes');
-        $response->setHeader('Last-Modified', gmdate('D, d M Y H:i:s T', filemtime($file)));
-        $response->setHeader('Date', gmdate('D, d M Y H:i:s T'));
+        $response->setHeader('ETag', $etag);
+        $response->setHeader('Last-Modified', $lastModified);
+        $response->setHeader('Date', gmdate('D, d M Y H:i:s') . ' GMT');
 
         $ext = strtolower(pathinfo($file, PATHINFO_EXTENSION));
         if (isset(self::MIME_TYPES[$ext])) {
@@ -208,5 +222,39 @@ class Router
          */
 
         return $response;
+    }
+
+    /** Strong validator from mtime and size, the same scheme nginx uses. */
+    private static function etag(int $mtime, int $size): string
+    {
+        return sprintf('"%x-%x"', $mtime, $size);
+    }
+
+    /**
+     * Conditional GET (RFC 9110 13.1): If-None-Match wins over If-Modified-Since;
+     * entity tags are compared weakly, so a "W/" prefix is ignored.
+     */
+    private static function isNotModified(Request $request, string $etag, int $mtime): bool
+    {
+        $ifNoneMatch = $request->headers->get('If-None-Match');
+        if ($ifNoneMatch !== null) {
+            foreach (explode(',', $ifNoneMatch) as $tag) {
+                $tag = trim($tag);
+                if ($tag === '*' || preg_replace('#^W/#', '', $tag) === $etag) {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        $ifModifiedSince = $request->headers->get('If-Modified-Since');
+        if ($ifModifiedSince !== null) {
+            $since = strtotime($ifModifiedSince);
+
+            return $since !== false && $mtime <= $since;
+        }
+
+        return false;
     }
 }
