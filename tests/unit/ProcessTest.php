@@ -3,6 +3,7 @@
 use Uhf\Monocycle\Monocycle;
 use Uhf\Monocycle\Pipe\Pipe;
 use Uhf\Monocycle\Process\Process;
+use Uhf\Monocycle\Process\ProcessException;
 use Uhf\Monocycle\Stream\StreamException;
 
 class ProcessTest extends BaseTest
@@ -231,6 +232,39 @@ class ProcessTest extends BaseTest
         $process->close();
 
         $this->assertSame(1, $exits);
+    }
+
+    public function testCloseFromCallbackDuringDrainClosesOnce(): void
+    {
+        $received = [];
+        $innerResult = null;
+        $process = new Process(['php', '-r', 'echo "out"; fwrite(STDERR, "err"); exit(3);'], [
+            Process::STDOUT => ['pipe', 'w'],
+            Process::STDERR => ['pipe', 'w'],
+        ]);
+        $process->onStdout = static function (Process $p, string $data) use (&$received, &$innerResult) {
+            $received[] = "stdout:$data";
+            $innerResult = $p->close();
+        };
+        $process->onStderr = static function (Process $p, string $data) use (&$received) {
+            $received[] = "stderr:$data";
+        };
+        $process->onExit = static function (Process $p, int $code) use (&$received) {
+            $received[] = "exit:$code";
+        };
+        $process->start();
+        $this->waitForExitWithoutTicking($process);
+
+        $this->assertSame(3, $process->close());
+
+        // the nested close() is a no-op: the outer one still drains stderr, then fires onExit once
+        $this->assertSame(['stdout:out', 'stderr:err', 'exit:3'], $received);
+        $this->assertSame(3, $innerResult);
+        $this->assertSame(0, $this->countMonocycle('processes'));
+
+        // a close after the process is fully closed still throws
+        $this->expectException(ProcessException::class);
+        $process->close();
     }
 
     public function testClosedProcessIsFreedWithoutCycleCollector(): void

@@ -40,6 +40,7 @@ class Process
     private array $pipes = [];
     private int $pid;
     private ?int $exitCode = null;
+    private bool $closing = false;
 
     private ?LoggerInterface $logger;
     private array $loggerContext;
@@ -260,32 +261,42 @@ class Process
      */
     public function close(): int
     {
+        if ($this->closing) {
+            // re-entered from a callback fired by drain() below: the outer call finishes the close
+            return $this->exitCode ?? -1;
+        }
         if (!is_resource($this->process)) {
             throw new ProcessException('Process handler is not resource');
         }
+        $this->closing = true;
+        try {
+            // first, so a pipe closed from a callback below can't close the process again
+            foreach ($this->pipes as $pipe) {
+                $pipe->onClose = null;
+            }
+            // the loop reaps an exited child as soon as it sees it, maybe before its
+            // last output was read: deliver it rather than drop it with the pipes
+            foreach ($this->pipes as $pipe) {
+                $pipe->drain();
+            }
+            foreach ($this->pipes as $pipe) {
+                $pipe->close(false);
+            }
+            // the pipes' callbacks are bound to this process: keeping the closed
+            // pipes would leave a reference cycle that only the cycle collector frees
+            $this->pipes = [];
 
-        // first, so a pipe closed from a callback below can't close the process again
-        foreach ($this->pipes as $pipe) {
-            $pipe->onClose = null;
-        }
-        // the loop reaps an exited child as soon as it sees it, maybe before its
-        // last output was read: deliver it rather than drop it with the pipes
-        foreach ($this->pipes as $pipe) {
-            $pipe->drain();
-        }
-        foreach ($this->pipes as $pipe) {
-            $pipe->close(false);
-        }
-        // the pipes' callbacks are bound to this process: keeping the closed
-        // pipes would leave a reference cycle that only the cycle collector frees
-        $this->pipes = [];
+            $res = proc_close($this->process);
+            $exitCode = $this->exitCode ?? $res;
 
-        $res = proc_close($this->process);
-        $exitCode = $this->exitCode ?? $res;
-        
-        $this->onExit($exitCode);
+            $this->onExit($exitCode);
 
-        return $exitCode;
+            return $exitCode;
+        } finally {
+            // once proc_close() ran, a later close() throws again; if a callback threw
+            // before it, the reaper can retry
+            $this->closing = false;
+        }
     }
 
     protected function onData(string $data, int $pipeNum = 0): void
